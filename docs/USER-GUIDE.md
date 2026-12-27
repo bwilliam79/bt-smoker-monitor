@@ -1,7 +1,7 @@
 # bt-smoker-monitor user guide
 
-Version: rev 1.0, 2026-12-27
-Change note: First user guide for bt-smoker-monitor v1.4.0.
+Version: rev 1.1, 2026-12-27
+Change note: Rev 1.1 corrects the Compose data mount, blank ntfy topic behavior, history Clear buttons, stall threshold, and /logout method, and adds relay poll, endpoint, and one-connection notes.
 
 The full illustrated user guide is published as a styled PDF at [docs/user-guide.pdf](user-guide.pdf).
 

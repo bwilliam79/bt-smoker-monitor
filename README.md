@@ -23,7 +23,7 @@ Live web dashboard, push alerts, and optional ESP-32 Bluetooth relay for NXE-ser
 
 - **Live WebSocket dashboard** with dark Pit Instrument styling, Smoker chamber card, Probe 1 and Probe 2 cards, 24-hour Chart.js history, and a collapsible diagnostic log panel.
 - **Read-only chamber target and editable probe targets:** the Smoker target comes directly from the grill over BLE, while Probe 1 and Probe 2 targets (32 to 500 °F) are editable in the web UI and persisted in `/data/config.json`.
-- **Finish-time ETA and stall detection:** linear regression over the last 4 hours of probe readings estimates time to target and flags stalls (temperature range <= 2 °F over 20 minutes).
+- **Finish-time ETA and stall detection:** linear regression over the last 4 hours of probe readings estimates time to target and flags stalls (temperature range less than 2.0 °F over 20 minutes).
 - **In-browser audio alarms:** spoken and siren alerts for at-temp, over-temp, and under-temp events, with a per-card **Silence alarm** button on each alarming card.
 - **Push notifications via `ntfy.sh`:** edge-triggered connect/disconnect alerts plus chamber and probe temperature alerts, with a built-in **Test** button in Settings.
 - **Two radio modes:** **This server** (local Linux BlueZ adapter via `bleak`) or **ESP-32 relay** (LAN HTTP polling of an ESP-32 board placed near the grill, firmware in `firmware/esp32-relay/` and 3D-printable case in `hardware/esp32-case-v2/`).
@@ -35,7 +35,7 @@ Live web dashboard, push alerts, and optional ESP-32 Bluetooth relay for NXE-ser
 ### Prerequisites
 
 - Linux host with Docker and Docker Compose (or Python 3.12+ with BlueZ for direct execution).
-- Either a Bluetooth adapter accessible through D-Bus (`/var/run/dbus`) or an ESP-32 relay on the same LAN.
+- Either a Bluetooth adapter accessible through D-Bus (`/run/dbus`) or an ESP-32 relay on the same LAN.
 
 ### Run with Docker Compose
 
@@ -54,7 +54,7 @@ cd bt-smoker-monitor
 docker compose up -d --build
 ```
 
-`docker-compose.yml` uses `network_mode: host`, mounts `/var/run/dbus` for BlueZ, persists settings in the `smoker-data` volume at `/data`, and runs `server.py --interval 30 --port 8888`.
+`docker-compose.yml` uses `network_mode: host`, mounts `/run/dbus:/run/dbus` for BlueZ, bind-mounts `./data:/data` so settings persist in `./data/config.json`, and runs `server.py --interval 30 --port 8888`.
 
 ### Run directly with Python
 
@@ -66,6 +66,8 @@ python3 server.py --interval 30 --port 8888
 ### Optional ESP-32 BLE relay
 
 If the server is too far from the smoker for reliable Bluetooth, flash the PlatformIO sketch in [firmware/esp32-relay/README.md](firmware/esp32-relay/README.md) onto an ESP-32 board, join its `smoker-relay` SoftAP at `http://192.168.4.1/` to configure your house Wi-Fi and device password, and switch **Connection** to **ESP-32 relay** in Settings. Printable enclosure files live in [hardware/esp32-case-v2/README.md](hardware/esp32-case-v2/README.md).
+
+The smoker allows only one BLE connection at a time. Close the official phone app before this monitor connects, or the connection can fail. Do not flash the ESP-32 relay during a live cook.
 
 ### Updating
 
@@ -100,7 +102,7 @@ docker compose up -d --build
 
 ### Persistent config file
 
-Settings saved from the web UI are stored in `/data/config.json` (persisted by the `smoker-data` Docker volume). Keys include `connection`, `adapter`, `relay_host`, `ntfy_topic`, `probe_targets`, `allowed_nets`, and hashed public-login credentials (`login_user`, `login_salt`, `login_hash`).
+Settings saved from the web UI are stored in `/data/config.json` (the `./data` directory bind-mounted by `docker-compose.yml`). Keys include `connection`, `adapter`, `relay_host`, `ntfy_topic`, `probe_targets`, `allowed_nets`, and hashed public-login credentials (`login_user`, `login_salt`, `login_hash`).
 
 ## Usage
 
@@ -129,7 +131,7 @@ Settings saved from the web UI are stored in `/data/config.json` (persisted by t
 
 ## Troubleshooting
 
-- **Status stays "Waiting for smoker" in local mode:** confirm the smoker is powered on and advertising an `NXE*` BLE name, and check that `/var/run/dbus` is mounted and the host Bluetooth service is running. If you have multiple adapters, pick the right one under **Settings > Bluetooth Adapter** or set `BT_ADAPTER`.
+- **Status stays "Waiting for smoker" in local mode:** confirm the smoker is powered on and advertising an `NXE*` BLE name, and check that `/run/dbus` is mounted (`/run/dbus:/run/dbus` in `docker-compose.yml`) and the host Bluetooth service is running. If you have multiple adapters, pick the right one under **Settings > Bluetooth Adapter** or set `BT_ADAPTER`.
 - **ESP-32 relay shows offline or `/api/reading` returns `503`:** the relay returns `503` while scanning or when the smoker is powered off. Expand **Log** to inspect **Signal**, **Wi-Fi**, and **Last err** (polled from the relay's `/health` endpoint even during `503`).
 - **Relay rejected by server:** `server.py` refuses non-LAN relay hosts by default. If your relay sits on a custom private subnet, add its CIDR to `ALLOWED_NETS`.
 - **No sound on browser alarms:** browsers block audio until the page receives a user gesture. Tap anywhere on the page once after opening the dashboard.
