@@ -1,215 +1,152 @@
-# BT Smoker Monitor
+# bt-smoker-monitor
 
-A local web dashboard for monitoring a Nexgrill Bluetooth smoker in real time. A Python backend polls the smoker via BLE every N seconds and pushes live temperature data to any browser via WebSocket — no cloud, no app required.
+Live web dashboard, push alerts, and optional ESP-32 Bluetooth relay for NXE-series Bluetooth pellet smokers.
 
-![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue) ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![Live Smoker Monitor dashboard showing the smoker chamber at 223 degrees Fahrenheit, Probe 1 at 166 degrees Fahrenheit, Probe 2 at 192 degrees Fahrenheit, and a three-hour temperature history chart.](docs/images/dashboard-hero.png)
 
----
+`bt-smoker-monitor` runs as a self-hosted Python and FastAPI web server (typically in Docker on a Linux host on your home network). It polls an NXE-series Bluetooth Low Energy (BLE) smoker either through the host's own Bluetooth adapter or through a LAN-connected ESP-32 relay, streams live readings over WebSockets to desktop and mobile browsers, plots a 24-hour temperature chart, estimates probe finish times, and sends push notifications through `ntfy.sh`.
+
+## Table of Contents
+
+- [Features](#features)
+- [Setup and run](#setup-and-run)
+- [Configuration](#configuration)
+- [Usage](#usage)
+- [API](#api)
+- [Troubleshooting](#troubleshooting)
+- [User guide](#user-guide)
+- [Maintainers](#maintainers)
+- [Contributing](#contributing)
+- [License](#license)
 
 ## Features
 
-- **Auto-discovery** — finds the smoker by scanning for BLE devices with the NXE prefix; retries automatically when out of range
-- **Live temperature dashboard** — smoker temp, up to 2 meat probes
-- **Trending chart** — 24-hour scrolling history of all temps with target lines
-- **Server-side ETA** — estimated time remaining per probe, computed server-side via linear regression over the full probe history so all connected clients see the same value instantly
-- **Stall detection** — detects when a probe temp stalls (< 2°F movement in 20 min), excludes the stall period from the regression to keep the rate accurate, and shows *"In stall – ETA paused"*
-- **At / Over / Under temperature alerts** — visual indicators with colour coding and pulsing animation
-- **Audible alarms** — siren when a probe exceeds its target; voice announcement when a probe reaches its target
-- **Push notifications** — optional ntfy.sh integration for probe at temp, probe over temp, grill at temp, grill over temp, smoker connected, and smoker disconnected events
-- **Smoker at-temperature timer** — shows how long the smoker has held its set temperature
-- **Offline detection** — when the smoker is unreachable the temperature tiles hide and an empty state explains that the server keeps retrying
-- **Multi-client** — open the dashboard in multiple browsers simultaneously; all receive the same server-computed state
-- **In-app settings** — the settings button opens a modal to choose This server vs ESP-32 relay, pick a LAN relay (name + IP) or a Bluetooth adapter, and set the ntfy.sh topic
-- **Runs as a Docker container**
-- **App icon** — favicon, Apple touch icon, and PWA icons use a head-on photo of the smoker lid (wood handle). Hopper artwork is not used.
+- **Live WebSocket dashboard** with dark Pit Instrument styling, Smoker chamber card, Probe 1 and Probe 2 cards, 24-hour Chart.js history, and a collapsible diagnostic log panel.
+- **Read-only chamber target and editable probe targets:** the Smoker target comes directly from the grill over BLE, while Probe 1 and Probe 2 targets (32 to 500 °F) are editable in the web UI and persisted in `/data/config.json`.
+- **Finish-time ETA and stall detection:** linear regression over the last 4 hours of probe readings estimates time to target and flags stalls (temperature range <= 2 °F over 20 minutes).
+- **In-browser audio alarms:** spoken and siren alerts for at-temp, over-temp, and under-temp events, with a per-card **Silence alarm** button on each alarming card.
+- **Push notifications via `ntfy.sh`:** edge-triggered connect/disconnect alerts plus chamber and probe temperature alerts, with a built-in **Test** button in Settings.
+- **Two radio modes:** **This server** (local Linux BlueZ adapter via `bleak`) or **ESP-32 relay** (LAN HTTP polling of an ESP-32 board placed near the grill, firmware in `firmware/esp32-relay/` and 3D-printable case in `hardware/esp32-case-v2/`).
+- **Optional public-host login and API auth:** LAN access stays open while requests matching `PUBLIC_HOST` require a PBKDF2-SHA256 session login, and `AUTH_TOKEN` can lock down `/api/*`.
+- **Installable PWA:** includes `manifest.json`, app icons, and `service-worker.js` for home-screen install on iOS and Android.
 
----
+## Setup and run
 
-## Requirements
+### Prerequisites
 
-- Python 3.12+ **or** Docker
-- A Bluetooth adapter (built-in or USB)
-- Nexgrill smoker (tested with NXE-13CB970)
-- Any modern browser for the dashboard
+- Linux host with Docker and Docker Compose (or Python 3.12+ with BlueZ for direct execution).
+- Either a Bluetooth adapter accessible through D-Bus (`/var/run/dbus`) or an ESP-32 relay on the same LAN.
 
----
+### Run with Docker Compose
 
-## Docker (recommended)
+1. Clone the repository and enter the directory:
 
-Pre-built images for `amd64`, `arm64`, and `armv7` are published to GitHub Container Registry on every push.
-
-### Run
-
-```bash
-docker run -d \
-  --name smoker \
-  --restart unless-stopped \
-  --net=host \
-  --privileged \
-  -v /var/run/dbus:/var/run/dbus \
-  -v /path/to/bt-smoker-monitor/data:/data \
-  ghcr.io/bwilliam79/bt-smoker-monitor:latest \
-  --port 8080
+```sh
+git clone https://github.com/bwilliam79/bt-smoker-monitor.git
+cd bt-smoker-monitor
 ```
 
-Then open **http://\<host-ip\>:8080** in any browser.
+2. Optional: create a `.env` file or set environment variables in `docker-compose.yml` (such as `PUBLIC_HOST`, `NTFY_TOPIC`, or `AUTH_TOKEN`).
 
-> **Tip:** Replace `/path/to/bt-smoker-monitor/data` with a directory on your host (e.g. `/home/user/docker/bt-smoker-monitor/data`). This is where the app persists its ntfy topic across container restarts.
+3. Build and start the container:
 
-### Bluetooth flags explained
+```sh
+docker compose up -d --build
+```
 
-| Flag | Why it's needed |
-|------|----------------|
-| `--net=host` | Lets Bleak scan for BLE advertisements on the host's radio |
-| `--privileged` | Grants the container access to host Bluetooth hardware |
-| `-v /var/run/dbus:/var/run/dbus` | Gives the container access to the host's `bluetoothd` via D-Bus |
-| `-v ...:/data` | Persists settings (ntfy topic, adapter choice) across container restarts |
+`docker-compose.yml` uses `network_mode: host`, mounts `/var/run/dbus` for BlueZ, persists settings in the `smoker-data` volume at `/data`, and runs `server.py --interval 30 --port 8888`.
 
-### Options
+### Run directly with Python
 
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--port` | `8080` | Web server port |
-| `--interval` | `30` | BLE poll interval in seconds |
-| `--address` | *(auto)* | Hardcode a BLE address to skip scanning |
-| `--adapter` | *(auto)* | Initial Bluetooth adapter (e.g. `hci1`). Can also be changed at runtime via the in-app settings UI. |
-| `--ntfy-topic` | *(none)* | ntfy.sh topic for push notifications. Can also be set via `NTFY_TOPIC` env var or the in-app settings UI |
-| `--debug` | off | Enable verbose poll logging |
+```sh
+pip install -r requirements.txt
+python3 server.py --interval 30 --port 8888
+```
 
----
+### Optional ESP-32 BLE relay
+
+If the server is too far from the smoker for reliable Bluetooth, flash the PlatformIO sketch in [firmware/esp32-relay/README.md](firmware/esp32-relay/README.md) onto an ESP-32 board, join its `smoker-relay` SoftAP at `http://192.168.4.1/` to configure your house Wi-Fi and device password, and switch **Connection** to **ESP-32 relay** in Settings. Printable enclosure files live in [hardware/esp32-case-v2/README.md](hardware/esp32-case-v2/README.md).
+
+### Updating
+
+```sh
+git pull
+docker compose up -d --build
+```
 
 ## Configuration
 
-### In-app settings
+### Environment variables
 
-Click the settings button in the header to open the settings modal.
+| Variable | Description | Default | Required |
+| --- | --- | --- | --- |
+| `BT_ADAPTER` | Linux BlueZ adapter ID (for example `hci0` or `hci1`). | System default | No |
+| `NTFY_TOPIC` | `ntfy.sh` topic for push notifications. | Disabled (`""`) | No |
+| `PUBLIC_HOST` | Public hostname that requires session login (for example `smoker.example.com`). | `smoker.example.com` (placeholder) | No |
+| `AUTH_TOKEN` | Shared secret required in the `X-Auth-Token` header on `/api/*` routes. | Unset (open) | No |
+| `CORS_ORIGINS` | Comma-separated allowed CORS origins. | Localhost ports 8080/8888 and `https://smoker.example.com` | No |
+| `ALLOWED_NETS` | Comma-separated CIDR subnets allowed for ESP-32 relay polling (SSRF guard). | RFC 1918 private ranges, loopback, and link-local | No |
 
-| Setting | Description |
-|---------|-------------|
-| **CONNECTION** | **This server** (default) talks to the smoker from the server's own Bluetooth radio. **ESP-32 relay** hides the adapter dropdown; the smoker talks to the ESP-32 instead. Save commits the whole modal. The switch takes effect on the next poll. |
-| **Bluetooth Adapter** | Shown for This server. Select which adapter to use. Lists available adapters with their id and friendly name. Change takes effect on the next scan. |
-| **Relay** | Shown for ESP-32 relay. Scans the LAN for boards that answer `GET /health` and lists **name — IP** (name from the SoftAP Wi-Fi form). Pick one — happy path is pick, not type. If discovery finds nothing, a secondary **Or type IP** field appears. Public / WAN hosts are rejected. Live boards without a name field still appear as `smoker-relay` + IP. |
-| **ntfy.sh Topic** | Push notification topic. Leave blank to disable. |
-| **Public login** | Settings → **PUBLIC LOGIN** section with real labels above fields (**Username**, **New password**). Hint: “Leave blank to keep the current password.” Credentials for `https://smoker.example.com`. Editable on kitchen LAN only (`http://203.0.113.23:8888`). Eight or more characters. Hashed in `/data/config.json`. Never returned by the API. |
+### CLI flags
 
-Settings are saved to `/data/config.json` and persist across container restarts. Missing `connection` means This server, so a live cook keeps using the server's own Bluetooth radio.
+| Flag | Description | Default |
+| --- | --- | --- |
+| `--interval` | Poll interval in seconds. | `30` |
+| `--port` | HTTP and WebSocket listen port. | `8080` (`8888` in `docker-compose.yml`) |
+| `--address` | Hardcode a BLE address (for example `AA:BB:CC:DD:EE:FF`) to skip discovery. | Auto-discover `NXE*` |
+| `--adapter` | Bluetooth adapter ID (overrides `BT_ADAPTER`). | `BT_ADAPTER` or default |
+| `--ntfy-topic` | `ntfy.sh` topic (overrides `NTFY_TOPIC`). | `NTFY_TOPIC` |
+| `--debug` | Enable verbose logging. | Off |
 
+### Persistent config file
 
-### Public HTTPS (`smoker.example.com`)
+Settings saved from the web UI are stored in `/data/config.json` (persisted by the `smoker-data` Docker volume). Keys include `connection`, `adapter`, `relay_host`, `ntfy_topic`, `probe_targets`, `allowed_nets`, and hashed public-login credentials (`login_user`, `login_salt`, `login_hash`).
 
-Kitchen LAN `http://203.0.113.23:8888` stays open (no login). The public host always requires an in-app browser session:
+## Usage
 
-- Unauthenticated `GET /api/*` and `WS /ws` on Host `smoker.example.com` return **401**.
-- `GET /login` is a form that POSTs to `/login` on that same origin. A successful login sets an HttpOnly `sid` cookie (`Secure` on HTTPS, `SameSite=Lax`).
-- With no password configured yet, public APIs still 401 (fail closed). Set credentials from the LAN settings modal first.
-- Changing username/password on the public host is **403**, even with a session.
-- Caddy only reverse-proxies TLS; there is no Caddy basicauth. The ESP-32 relay (`203.0.113.118`) is not on this door.
+1. Open `http://<host>:8888` in a browser on your LAN (or `http://<host>:8080` if running `server.py` with its default port).
+2. Check the status pill in the top-right header. It turns green (**Connected**) once a valid 20-byte NXE temperature packet arrives.
+3. Read the **Smoker** chamber temperature and its read-only **Target** (set on the smoker itself).
+4. Enter target temperatures in the **Probe 1** and **Probe 2** **Target** boxes to track ETAs, stall alerts, and notifications.
+5. Tap anywhere on the page once after loading to unlock browser alarm audio. When an over-temp or under-temp siren sounds, select **Silence alarm** on the alarming card to mute that siren.
+6. Select the gear icon to open **Settings** and configure the radio mode (**This server** or **ESP-32 relay**), `ntfy.sh` topic, or public-host login credentials. The app version (for example `v1.4.0`) appears at the bottom of the Settings dialog.
+7. Expand **Log** at the bottom of the dashboard to view the smoker IP, relay or adapter details, poll interval, Bluetooth and Wi-Fi RSSI, last error, and recent events.
 
-`CORS_ORIGINS` includes `https://smoker.example.com`. `AUTH_TOKEN` is unused for this wall.
+## API
 
-`ALLOWED_NETS` is the comma-separated list of CIDRs treated as the LAN. It gates which relay hosts are accepted and which local interface `/24`s Settings will scan. Set it with the `ALLOWED_NETS` environment variable, or with `allowed_nets` in `/data/config.json` (a string or a list of CIDRs). The environment variable wins when it is non-empty. When both are unset, the default is every RFC1918 range — 10/8, 172.16/12, and 192.168/16 — plus loopback. Link-local addresses stay allowed only while the setting is unset. An entry that is not a CIDR is logged and skipped. If every entry is invalid, the default list is used. To limit discovery to one house network (and skip other bridges on the host), set for example `ALLOWED_NETS=192.168.x.0/24`.
+| Method and path | Description |
+| --- | --- |
+| `GET /` | Serves the single-page web dashboard. |
+| `GET /login`, `POST /login`, `POST /logout` | Public-host session login and logout (`sid` HttpOnly cookie, 7-day TTL). |
+| `GET /api/state` | Returns the latest reading, connection status, and history metadata as JSON. |
+| `GET /api/config`, `POST /api/config` | Reads or updates persistent settings (`connection`, `adapter`, `relay_host`, `ntfy_topic`, LAN-only `login_user` and `login_password`). |
+| `POST /api/probe-targets` | Saves Probe 1 and Probe 2 UI target temperatures (32 to 500 °F or null to clear). |
+| `GET /api/adapters` | Lists available local BlueZ adapters. |
+| `GET /api/relays` | Scans the local subnet for ESP-32 relays responding on `/health`. |
+| `POST /api/ntfy-test` | Sends a test push notification to the configured `ntfy.sh` topic. |
+| `POST /api/clear-history` | Clears the 24-hour chart history, log buffer, probe ETA history, and notification flags. |
+| `WS /ws` | Streams initial history and live readings to connected browsers. |
 
-`PUBLIC_HOST` is the hostname that turns on in-app login. Set it in an untracked `.env` file next to `docker-compose.yml` (Compose substitutes `${PUBLIC_HOST}` from that file). The default is the placeholder `smoker.example.com`. A value pasted as `https://host` or `https://host:443/path` is reduced to the host before the same lowercase and port strip used on the request. If the variable is unset, empty, or still that placeholder, startup logs a warning and remote login stays off; the process keeps running so a LAN-only install is valid. A request whose host is not `PUBLIC_HOST` still gets no login prompt. `.env` and `docker-compose.override.yml` are gitignored local files.
+## Troubleshooting
 
-PWA install icons (`/manifest.json`, `/icon-*.png`, `/apple-touch-icon.png`, `/favicon.svg`, `/service-worker.js`) stay reachable without a session so phone home-screen install does not fall back to a theme-color letter tile. Temps APIs and `/` still require login on the public host.
+- **Status stays "Waiting for smoker" in local mode:** confirm the smoker is powered on and advertising an `NXE*` BLE name, and check that `/var/run/dbus` is mounted and the host Bluetooth service is running. If you have multiple adapters, pick the right one under **Settings > Bluetooth Adapter** or set `BT_ADAPTER`.
+- **ESP-32 relay shows offline or `/api/reading` returns `503`:** the relay returns `503` while scanning or when the smoker is powered off. Expand **Log** to inspect **Signal**, **Wi-Fi**, and **Last err** (polled from the relay's `/health` endpoint even during `503`).
+- **Relay rejected by server:** `server.py` refuses non-LAN relay hosts by default. If your relay sits on a custom private subnet, add its CIDR to `ALLOWED_NETS`.
+- **No sound on browser alarms:** browsers block audio until the page receives a user gesture. Tap anywhere on the page once after opening the dashboard.
+- **Public login not prompting:** set `PUBLIC_HOST` to your actual reverse-proxied hostname (not the `smoker.example.com` placeholder) and configure a username and 8+ character password from your LAN in **Settings**.
 
-### ESP-32 relay
+## User guide
 
-Optional second radio: an ESP-32 near the smoker serves `GET /api/reading` on its LAN address. It subscribes for the 20-byte NXE notify and decodes it with the same offsets as `decode_packet` (`0000cc01` READ on this grill is the ASCII LAN IP, not temps). Join its SoftAP (`smoker-relay`) and set a **relay name**, house Wi-Fi, and **device password** at `http://192.168.4.1/` (NVS, not git). No default password and no minted token. On the house IP the board serves a charcoal page: radio strip (Connected, Wi-Fi dBm, BT to smoker dBm; no IPs or temps) plus set-password / unlock / logged-in config. Session cookie after unlock. No temps on that page. `POST /wifi` is SoftAP-only so the house PSK is not on the STA address. `GET /health`, `GET /api/reading`, and `GET /api/gatt` stay unauthenticated. HTTP OTA is `POST /ota` with `X-Relay-Password` (no ArduinoOTA UDP). Settings → ESP-32 relay scans each allowed LAN interface's `/24` for `/health` (set `ALLOWED_NETS` to the house CIDR, for example `192.168.x.0/24`, to skip other bridges) and lets you **pick** name + IP; typing an IP is only a fallback when discovery finds nothing. Live boards without a name field still appear as `smoker-relay` + IP until reflashed. The dashboard still runs in this same app — there is no second instance. Build notes and the LAN-only API are in [`firmware/esp32-relay/README.md`](firmware/esp32-relay/README.md). Do not flash the board during a live cook; the smoker allows one Bluetooth connection.
+Read the complete illustrated guide in [docs/user-guide.pdf](docs/user-guide.pdf) (see also [docs/USER-GUIDE.md](docs/USER-GUIDE.md)). It includes a first-cook tutorial, step-by-step how-to guides for local Bluetooth, ESP-32 relay setup, alarms, `ntfy.sh` alerts, and public login, plus full API, alert threshold, and protocol reference tables.
 
-### ESP-32 case (hardware)
+## Maintainers
 
-Print files for the NodeMCU ESP-32S relay enclosure live in [`hardware/esp32-case-v2/`](hardware/esp32-case-v2/). **v2 is the snap-fit fix the owner printed and approved** (no screws; USB-C stays plugged in). STL/3MF for the K1C, STEP, drawings, and Cade’s generate script are in that folder.
+- [@bwilliam79](https://github.com/bwilliam79)
 
+## Contributing
 
-Relay radios belong in the **Log** strip, not the top of the cook page. The header is the title, the connection pill (green only on a real NXE temp packet), and settings. Inside the log body the strip shows Smoker IP (grill LAN IP from BLE, never the relay STA), BT address (hidden in relay mode), Adapter (labelled **Relay** in relay mode: name + host), Poll interval, Signal (`bleRssi`), Wi-Fi (`wifiRssi`), and last error. Signal is coloured Good at −65 dBm or better, Fair down to −80, otherwise Weak. Unknown fields say why. The monitor polls `/health` every tick even when `/api/reading` is 503.
+Issues and pull requests are welcome on GitHub. Keep changes focused, avoid committing secrets or personal network details, and run `python3 -m pytest` before opening a pull request.
 
+## License
 
----
-
-## Push Notifications
-
-The app uses [ntfy.sh](https://ntfy.sh) — a free, open-source push notification service — to send alerts to your phone.
-
-### Setup
-
-1. Install the **ntfy** app on your phone ([iOS](https://apps.apple.com/app/ntfy/id1625641461) / [Android](https://play.google.com/store/apps/details?id=io.heckel.ntfy))
-2. Subscribe to your chosen topic in the ntfy app
-3. Enter the same topic in the app's settings modal
-
-### Notification events
-
-| Event | Priority |
-|-------|----------|
-| Probe at temperature | High |
-| Probe over temperature | Urgent |
-| Grill at set point | Default |
-| Grill over temperature | Urgent |
-| Smoker connected | Default |
-| Smoker disconnected | Default |
-
-Connect and disconnect alerts are **edge-triggered**. Online→offline fires one ntfy, then stays silent while the grill remains unplugged. Offline→online fires one reconnect ntfy. Process start does **not** send a disconnect just because the grill is already gone (that was spamming ntfy after the v1.4.3 `/api/reading` 503 change on every container restart).
-
----
-
-## Dashboard
-
-| Element | Description |
-|---------|-------------|
-| **Settings button** | Opens the settings modal (header, top-right) |
-| **Status pill** | WebSocket connection and BLE smoker status |
-| **Smoker tile** | Current grill temp, read-only set point, "At temp for …" / over / under. No ETA |
-| **Probe 1 tile** | Current probe temp, editable alert target, ETA or stall. "—" when the probe is disconnected |
-| **Probe 2 tile** | Same as Probe 1 |
-| **Chart** | 24-hour scrolling history with dashed target lines; one point on each minute mark |
-| **Log panel** | Collapsed by default. Connection events, alarms, and setting changes. Info strip is inside the log body |
-
-### Pit Instrument (v1.4.0)
-
-Smoker, Probe 1, and Probe 2 share one tile (label, big reading, target at the top-right, status along the bottom). The smoker target is the controller set point and is **read-only** in this UI — nothing on the page writes it; change it on the smoker. Probe targets stay editable number fields; they are alert thresholds only. On a phone the sections stack as tiles, then Log, then the chart. At 1024×560 or larger the collapsed page fits the window (no scroll) and the Log header stays on screen; expand Log to scroll the entries. The app version is the small muted `v` + `VERSION` line under Save / Cancel in Settings, not a dashboard footer.
-
-### Temperature indicators
-
-| State | Display |
-|-------|---------|
-| Heating toward target | ETA ~23 min (server-computed, updates every poll) |
-| Temp stalled | In stall – ETA paused |
-| Smoker within 5°F of its set point | At temp for … |
-| More than 5°F over target | **Over Temperature** (pulsing border) |
-| More than 5°F under target | **Under Temperature** |
-
-### Alarms
-
-- **Probe reaches target** — voice announcement + push notification. Re-fires if probe drops 5°F below target and climbs back.
-- **Smoker under temperature** — after the smoker has reached its set point (any reading at or above set point − 5°F, including an overshoot), a drop more than 10°F below fires the siren; a page reload during a drop still alarms.
-- **Probe over temperature** — siren repeating every 30 seconds + push notification. Clears automatically when temp drops back within range.
-- **Smoker over temperature** — same behaviour as probes.
-
-- **Silence alarm** — while a siren is repeating, a red **Silence alarm** button appears on the card that's alarming (smoker, Probe 1 or Probe 2) and silences just that card. Browsers block sound until the page is tapped once after loading; any tap, click or key press anywhere on the page turns sound on (and starts the siren right away if an alarm is active), and never silences anything. The button only ever says **Silence alarm** and only silences — tapping it as the first tap unlocks audio without starting the siren. It stops the siren for the alarms active now; the on-screen alarm stays until the reading recovers, and an alarm that clears and fires again sounds again.
-
-> **Note:** Browsers require a user interaction before playing audio. Tap/click the page once after loading to ensure alarms sound.
-
----
-
-## Bluetooth Notes
-
-The smoker only supports **one BLE connection at a time**. Close the official Nexgrill app before using this monitor, otherwise connections will fail.
-
-If you have multiple Bluetooth adapters, select the one to use from the in-app settings while Connection is This server. You can also set the initial adapter at startup with `--adapter hciX`.
-
----
-
-## Versioning
-
-The app version is stored in `VERSION` (`MAJOR.MINOR.PATCH`) and shown in Settings (`v` + that value), under Save / Cancel. Bump patch for bug fixes, minor for enhancements/features, major for breaking changes. The service worker cache name tracks the same release so installed PWAs drop the previous shell.
-
----
-
-## Dependencies
-
-| Package | Purpose |
-|---------|---------|
-| `bleak` | Cross-platform BLE client |
-| `fastapi` | Async web framework |
-| `uvicorn` | ASGI server |
-| `websockets` | WebSocket support for uvicorn |
+UNLICENSED. No license file is included in this repository.
